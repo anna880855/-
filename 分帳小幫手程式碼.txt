@@ -1,0 +1,1082 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  onAuthStateChanged,
+  signInWithCustomToken 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  onSnapshot, 
+  query, 
+  orderBy, 
+  deleteDoc,
+  updateDoc, // Added for editing
+  doc,
+  serverTimestamp
+} from 'firebase/firestore';
+import { 
+  Plus, 
+  Users, 
+  Receipt, 
+  Calculator, 
+  Trash2, 
+  ArrowRight, 
+  Wallet,
+  LogOut,
+  Share2,
+  CheckCircle2,
+  Sparkles,
+  History,
+  Bot,
+  X,
+  AlertTriangle,
+  Copy,
+  Pencil // Added icon
+} from 'lucide-react';
+
+// --- Firebase Configuration & Initialization ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// --- Gemini API Helper ---
+const apiKey = ""; // Runtime environment provides the key
+
+async function callGemini(prompt, systemInstruction = "") {
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          generationConfig: { responseMimeType: "application/json" }
+        }),
+      }
+    );
+
+    if (!response.ok) throw new Error(`Gemini API Error: ${response.statusText}`);
+    const data = await response.json();
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    return text ? JSON.parse(text) : null;
+  } catch (error) {
+    console.error("Gemini call failed:", error);
+    return null;
+  }
+}
+
+// --- Components ---
+
+// Custom Confirmation Modal
+const ConfirmModal = ({ isOpen, title, message, onConfirm, onCancel }) => {
+  if (!isOpen) return null;
+  return (
+    <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4 animate-fade-in">
+      <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-xl animate-scale-in">
+        <div className="flex justify-center mb-4">
+            <div className="bg-red-100 p-3 rounded-full">
+                <AlertTriangle className="w-6 h-6 text-red-500" />
+            </div>
+        </div>
+        <h3 className="text-lg font-bold text-gray-800 mb-2 text-center">{title}</h3>
+        <p className="text-sm text-gray-600 mb-6 text-center">{message}</p>
+        <div className="flex gap-3">
+          <button
+            onClick={onCancel}
+            className="flex-1 py-2.5 text-gray-500 font-medium hover:bg-gray-50 rounded-xl transition"
+          >
+            取消
+          </button>
+          <button
+            onClick={onConfirm}
+            className="flex-1 py-2.5 bg-red-500 text-white font-bold rounded-xl shadow-lg shadow-red-200 hover:bg-red-600 transition"
+          >
+            刪除
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 1. Setup Screen (Login & Room History)
+const SetupScreen = ({ onJoin }) => {
+  const [name, setName] = useState('');
+  const [roomId, setRoomId] = useState('');
+  const [savedRooms, setSavedRooms] = useState([]);
+
+  useEffect(() => {
+    // Load saved rooms from localStorage
+    const saved = localStorage.getItem('split_bill_rooms');
+    if (saved) {
+      setSavedRooms(JSON.parse(saved));
+    }
+    // Load saved name from localStorage
+    const savedName = localStorage.getItem('split_bill_user_name');
+    if (savedName) {
+      setName(savedName);
+    }
+  }, []);
+
+  const handleJoin = (e) => {
+    e.preventDefault();
+    if (name.trim() && roomId.trim()) {
+      saveRoom(roomId.trim());
+      localStorage.setItem('split_bill_user_name', name.trim());
+      onJoin(name.trim(), roomId.trim());
+    }
+  };
+
+  const saveRoom = (newRoomId) => {
+    const updated = [newRoomId, ...savedRooms.filter(r => r !== newRoomId)].slice(0, 5); // Keep last 5
+    setSavedRooms(updated);
+    localStorage.setItem('split_bill_rooms', JSON.stringify(updated));
+  };
+
+  const removeRoom = (roomToRemove, e) => {
+    e.stopPropagation();
+    const updated = savedRooms.filter(r => r !== roomToRemove);
+    setSavedRooms(updated);
+    localStorage.setItem('split_bill_rooms', JSON.stringify(updated));
+  }
+
+  const handleQuickJoin = (room) => {
+    setRoomId(room);
+    if (name.trim()) {
+        saveRoom(room);
+        localStorage.setItem('split_bill_user_name', name.trim());
+        onJoin(name.trim(), room);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center p-4">
+      <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl overflow-hidden">
+        <div className="p-8">
+          <div className="flex justify-center mb-6">
+            <div className="bg-indigo-100 p-4 rounded-full">
+              <Calculator className="w-10 h-10 text-indigo-600" />
+            </div>
+          </div>
+          <h1 className="text-3xl font-bold text-center text-gray-800 mb-2">分帳神器</h1>
+          <p className="text-center text-gray-500 mb-8">輕鬆記帳，一鍵結算</p>
+          
+          <form onSubmit={handleJoin} className="space-y-6">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">你的暱稱</label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
+                placeholder="例如：小明"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">房間代碼</label>
+              <input
+                type="text"
+                value={roomId}
+                onChange={(e) => setRoomId(e.target.value)}
+                className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition"
+                placeholder="例如：Trip2024"
+                required
+              />
+            </div>
+
+            {savedRooms.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs text-gray-400 font-medium">最近使用的房間 (點擊直接進入)</p>
+                <div className="flex flex-wrap gap-2">
+                  {savedRooms.map(room => (
+                    <button
+                      key={room}
+                      type="button"
+                      onClick={() => handleQuickJoin(room)}
+                      className="group flex items-center gap-2 bg-gray-50 hover:bg-indigo-50 border border-gray-200 hover:border-indigo-200 px-3 py-1.5 rounded-full text-sm text-gray-600 transition"
+                    >
+                      <History size={12} className="text-gray-400" />
+                      {room}
+                      <span 
+                        onClick={(e) => removeRoom(room, e)}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 hover:bg-gray-200 rounded-full"
+                      >
+                        <X size={10} />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl transition shadow-lg transform active:scale-95"
+            >
+              進入帳本
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// 2. AI Assistant Component
+const AiAssistant = ({ members, expenses, onApplyExpense, onClose }) => {
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [mode, setMode] = useState('entry'); // 'entry' | 'analysis'
+  const [analysisResult, setAnalysisResult] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handleSmartEntry = async () => {
+    if (!input.trim()) return;
+    setLoading(true);
+    setErrorMsg('');
+    
+    // Construct member context for AI
+    const memberContext = members.map(m => ({ id: m.id, name: m.name }));
+    
+    const systemPrompt = `
+      You are a helpful assistant for a split-bill app.
+      Your task is to parse user input into structured JSON data.
+      Current Members: ${JSON.stringify(memberContext)}
+      
+      Return a JSON object with these fields:
+      - description (string): What was purchased
+      - amount (number): The cost
+      - paidBy (string): The ID of the member who paid. Try to match the name fuzzily. If unclear, use null.
+      - splitAmong (array of strings): IDs of members involved. If "everyone" or unspecified, return empty array [].
+      
+      Example Input: "John paid 500 for lunch"
+      Example Output: { "description": "lunch", "amount": 500, "paidBy": "user_id_of_john", "splitAmong": [] }
+    `;
+
+    const result = await callGemini(input, systemPrompt);
+    
+    if (result) {
+      onApplyExpense(result);
+    } else {
+      setErrorMsg("AI 無法理解您的輸入，請確認內容是否完整（誰付錢、付多少、付什麼）。");
+    }
+    setLoading(false);
+  };
+
+  const handleAnalysis = async () => {
+    setLoading(true);
+    setMode('analysis');
+    setErrorMsg('');
+    
+    const expenseData = expenses.map(e => ({
+      desc: e.description,
+      amt: e.amount,
+      payer: members.find(m => m.id === e.paidBy)?.name || 'Unknown',
+      date: e.createdAt ? new Date(e.createdAt.seconds * 1000).toLocaleDateString() : 'Recent'
+    }));
+
+    const systemPrompt = `
+      You are a financial analyst for a group of friends.
+      Analyze the provided expense list.
+      Output a JSON object with a single field "analysis" containing a string.
+      The "analysis" string should include:
+      1. A summary of total spending.
+      2. Who is the "Big Spender" (paid the most).
+      3. A fun or insightful observation about the spending habits (e.g., lots of food, expensive transport).
+      4. Keep the tone friendly, fun, and casual (Traditional Chinese).
+      5. Use plain text with emojis, no markdown formatting.
+    `;
+
+    const result = await callGemini(JSON.stringify(expenseData), systemPrompt);
+    
+    if (result && result.analysis) {
+      setAnalysisResult(result.analysis);
+    } else {
+      setAnalysisResult("分析失敗，請稍後再試。");
+    }
+    setLoading(false);
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in">
+      <div className="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-6 flex flex-col max-h-[90vh]">
+        <div className="flex justify-between items-center mb-6">
+          <h3 className="text-xl font-bold text-indigo-600 flex items-center gap-2">
+            <Sparkles className="fill-indigo-100" />
+            AI 智慧助理
+          </h3>
+          <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-full">
+            <X size={20} />
+          </button>
+        </div>
+
+        <div className="flex gap-2 mb-4 bg-gray-100 p-1 rounded-lg">
+          <button 
+            onClick={() => { setMode('entry'); setErrorMsg(''); }}
+            className={`flex-1 py-2 text-sm font-medium rounded-md transition ${mode === 'entry' ? 'bg-white shadow text-indigo-600' : 'text-gray-500'}`}
+          >
+            語意記帳
+          </button>
+          <button 
+            onClick={() => { setMode('analysis'); if(!analysisResult) handleAnalysis(); }}
+            className={`flex-1 py-2 text-sm font-medium rounded-md transition ${mode === 'analysis' ? 'bg-white shadow text-indigo-600' : 'text-gray-500'}`}
+          >
+            帳務分析
+          </button>
+        </div>
+
+        {mode === 'entry' ? (
+          <div className="space-y-4">
+            <p className="text-sm text-gray-500">
+              輸入自然的句子，AI 幫你填單。<br/>
+              例如：「<span className="text-gray-800 font-medium">小明先付了昨天的唱歌錢 2500</span>」
+            </p>
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="請輸入消費內容..."
+              className="w-full p-4 bg-indigo-50 rounded-xl border-2 border-transparent focus:border-indigo-200 outline-none resize-none h-32"
+            />
+            {errorMsg && (
+                <div className="text-red-500 text-sm bg-red-50 p-3 rounded-lg flex items-center gap-2">
+                    <AlertTriangle size={16} />
+                    {errorMsg}
+                </div>
+            )}
+            <button
+              onClick={handleSmartEntry}
+              disabled={loading || !input.trim()}
+              className="w-full bg-indigo-600 text-white py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {loading ? (
+                <>
+                  <span className="animate-spin">⏳</span> 分析中...
+                </>
+              ) : (
+                <>
+                  <Bot size={18} />
+                  一鍵生成
+                </>
+              )}
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-4 overflow-y-auto">
+             {loading ? (
+                <div className="py-12 text-center text-gray-400">
+                   <div className="animate-bounce mb-2 text-2xl">🤔</div>
+                   正在分析大家的消費習慣...
+                </div>
+             ) : (
+                <div className="bg-indigo-50 p-5 rounded-xl text-gray-700 leading-relaxed whitespace-pre-wrap">
+                  {analysisResult || "點擊按鈕開始分析"}
+                </div>
+             )}
+             {!loading && (
+               <button 
+                  onClick={handleAnalysis}
+                  className="w-full text-indigo-600 text-sm font-medium hover:underline"
+               >
+                 重新分析
+               </button>
+             )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// 3. Main App Logic
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [sessionData, setSessionData] = useState({ name: '', roomId: '' });
+  const [activeTab, setActiveTab] = useState('expenses'); 
+  
+  // Data State
+  const [expenses, setExpenses] = useState([]);
+  const [members, setMembers] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  // Modal State
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [confirmState, setConfirmState] = useState({ isOpen: false, title: '', message: '', onConfirm: null });
+  const [toast, setToast] = useState({ show: false, message: '' });
+  const [editingId, setEditingId] = useState(null); // New state to track edit mode
+
+  const [newExpense, setNewExpense] = useState({
+    description: '',
+    amount: '',
+    paidBy: '',
+    splitAmong: [], 
+  });
+
+  // --- Auth & Data Effects ---
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  // Fetch Data
+  useEffect(() => {
+    if (!user || !sessionData.roomId) return;
+    
+    // 1. Fetch Members
+    const membersQuery = collection(db, 'artifacts', appId, 'public', 'data', 'split_bill_members');
+    const unsubMembers = onSnapshot(membersQuery, 
+      (snapshot) => {
+        const allMembers = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const roomMembers = allMembers.filter(m => m.roomId === sessionData.roomId);
+        setMembers(roomMembers);
+      },
+      (error) => console.error("Error fetching members:", error)
+    );
+
+    // 2. Fetch Expenses
+    const expensesQuery = collection(db, 'artifacts', appId, 'public', 'data', 'split_bill_expenses');
+    const unsubExpenses = onSnapshot(expensesQuery,
+      (snapshot) => {
+        const allExpenses = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const roomExpenses = allExpenses
+          .filter(e => e.roomId === sessionData.roomId)
+          .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+        setExpenses(roomExpenses);
+        setLoading(false);
+      },
+      (error) => console.error("Error fetching expenses:", error)
+    );
+
+    return () => {
+      unsubMembers();
+      unsubExpenses();
+    };
+  }, [user, sessionData.roomId]);
+
+  // Toast Timer
+  useEffect(() => {
+    if (toast.show) {
+      const timer = setTimeout(() => setToast({ show: false, message: '' }), 3000);
+      return () => clearTimeout(timer);
+    }
+  }, [toast.show]);
+
+  const showToast = (msg) => {
+      setToast({ show: true, message: msg });
+  }
+
+  // --- Handlers ---
+  const handleJoin = (name, roomId) => {
+    setSessionData({ name, roomId });
+  };
+
+  const handleLogout = () => {
+    setSessionData({ name: '', roomId: '' });
+    setExpenses([]);
+    setMembers([]);
+  };
+
+  const addMember = async (memberName) => {
+    if (!memberName.trim()) return;
+    try {
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'split_bill_members'), {
+        roomId: sessionData.roomId,
+        name: memberName,
+        createdAt: serverTimestamp()
+      });
+    } catch (e) {
+      console.error("Error adding member", e);
+    }
+  };
+
+  // REPLACED: Custom confirm logic for deleting members
+  const handleDeleteMember = (id) => {
+    setConfirmState({
+      isOpen: true,
+      title: '移除成員',
+      message: '確定要移除這位成員嗎？相關的記帳資料可能會顯示異常（例如變成 "未知"）。',
+      onConfirm: async () => {
+        try {
+          await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'split_bill_members', id));
+          showToast("成員已移除");
+        } catch(e) {
+          console.error("Delete failed", e);
+        }
+        setConfirmState(prev => ({ ...prev, isOpen: false }));
+      }
+    });
+  };
+
+  // Combined Add/Edit Expense Handler
+  const handleSaveExpense = async (e) => {
+    if (e) e.preventDefault();
+    if (!newExpense.description || !newExpense.amount || !newExpense.paidBy) return;
+
+    const splitTargets = newExpense.splitAmong.length > 0 
+      ? newExpense.splitAmong 
+      : members.map(m => m.id); 
+
+    try {
+      if (editingId) {
+        // Edit Mode
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'split_bill_expenses', editingId), {
+          description: newExpense.description,
+          amount: parseFloat(newExpense.amount),
+          paidBy: newExpense.paidBy,
+          splitAmong: splitTargets
+          // Not updating createdBy/createdAt
+        });
+        showToast("修改成功！");
+      } else {
+        // Add Mode
+        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'split_bill_expenses'), {
+          roomId: sessionData.roomId,
+          description: newExpense.description,
+          amount: parseFloat(newExpense.amount),
+          paidBy: newExpense.paidBy,
+          splitAmong: splitTargets,
+          createdBy: sessionData.name,
+          createdAt: serverTimestamp()
+        });
+        showToast("新增成功！");
+      }
+      
+      setShowAddModal(false);
+      setEditingId(null);
+      setNewExpense({ description: '', amount: '', paidBy: '', splitAmong: [] });
+    } catch (err) {
+      console.error("Error saving expense", err);
+      showToast("儲存失敗");
+    }
+  };
+
+  const openAddModal = () => {
+      setEditingId(null);
+      setNewExpense({ description: '', amount: '', paidBy: '', splitAmong: [] });
+      setShowAddModal(true);
+  }
+
+  const openEditModal = (expense) => {
+      setEditingId(expense.id);
+      setNewExpense({
+          description: expense.description,
+          amount: expense.amount,
+          paidBy: expense.paidBy,
+          splitAmong: expense.splitAmong || []
+      });
+      setShowAddModal(true);
+  }
+
+  // REPLACED: Custom confirm logic for deleting expenses
+  const handleDeleteExpense = (id) => {
+    setConfirmState({
+      isOpen: true,
+      title: '刪除款項',
+      message: '確定要刪除這筆款項嗎？此動作無法復原。',
+      onConfirm: async () => {
+        try {
+          await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'split_bill_expenses', id));
+          showToast("款項已刪除");
+        } catch(e) {
+          console.error("Delete failed", e);
+        }
+        setConfirmState(prev => ({ ...prev, isOpen: false }));
+      }
+    });
+  };
+
+  // --- AI Callback ---
+  const handleAiExpense = (data) => {
+    // Populate the form with AI data
+    setNewExpense({
+      description: data.description || '',
+      amount: data.amount || '',
+      paidBy: data.paidBy || '', // AI should return ID, but might be null
+      splitAmong: data.splitAmong || []
+    });
+    setEditingId(null); // Ensure it's adding new
+    setShowAiModal(false);
+    setShowAddModal(true); // Open the normal modal for user to review/confirm
+  };
+
+  // --- Settlement Algorithm ---
+  const settlementPlan = useMemo(() => {
+    if (members.length === 0 || expenses.length === 0) return [];
+    
+    // Calculate Balance
+    const balances = {};
+    members.forEach(m => balances[m.id] = 0);
+
+    expenses.forEach(exp => {
+      const payerId = exp.paidBy;
+      const amount = exp.amount;
+      const splitters = exp.splitAmong && exp.splitAmong.length > 0 ? exp.splitAmong : members.map(m => m.id);
+      const share = amount / splitters.length;
+
+      if (balances[payerId] !== undefined) balances[payerId] += amount;
+      splitters.forEach(uid => {
+        if (balances[uid] !== undefined) balances[uid] -= share;
+      });
+    });
+
+    // Greedy Matching
+    let debtors = [];
+    let creditors = [];
+
+    Object.entries(balances).forEach(([id, amount]) => {
+      const cleanAmount = Math.round(amount * 100) / 100;
+      if (cleanAmount < -0.01) debtors.push({ id, amount: cleanAmount });
+      if (cleanAmount > 0.01) creditors.push({ id, amount: cleanAmount });
+    });
+
+    debtors.sort((a, b) => a.amount - b.amount); 
+    creditors.sort((a, b) => b.amount - a.amount); 
+
+    const transfers = [];
+    let i = 0; 
+    let j = 0; 
+
+    while (i < debtors.length && j < creditors.length) {
+      const debtor = debtors[i];
+      const creditor = creditors[j];
+      const amount = Math.min(Math.abs(debtor.amount), creditor.amount);
+      
+      transfers.push({
+        from: members.find(m => m.id === debtor.id)?.name || '未知',
+        to: members.find(m => m.id === creditor.id)?.name || '未知',
+        amount: amount.toFixed(2)
+      });
+
+      debtor.amount += amount;
+      creditor.amount -= amount;
+
+      if (Math.abs(debtor.amount) < 0.01) i++;
+      if (creditor.amount < 0.01) j++;
+    }
+
+    return transfers;
+  }, [expenses, members]);
+
+  const totalExpense = expenses.reduce((acc, curr) => acc + curr.amount, 0);
+
+  // --- Views ---
+
+  if (!sessionData.roomId) {
+    return <SetupScreen onJoin={handleJoin} />;
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 pb-20 font-sans relative">
+      
+      {/* Toast Notification */}
+      {toast.show && (
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[70] bg-gray-800 text-white px-4 py-2 rounded-full text-sm shadow-lg animate-fade-in flex items-center gap-2">
+              <CheckCircle2 size={16} className="text-green-400"/>
+              {toast.message}
+          </div>
+      )}
+
+      {/* Header */}
+      <div className="bg-indigo-600 text-white p-4 pt-8 sticky top-0 z-10 shadow-md">
+        <div className="flex justify-between items-center mb-4">
+          <div>
+            <h2 className="text-xl font-bold flex items-center gap-2">
+              {sessionData.roomId} 
+              <span className="text-xs font-normal bg-indigo-500 px-2 py-0.5 rounded-full">房間</span>
+            </h2>
+            <p className="text-indigo-200 text-sm">嗨，{sessionData.name}</p>
+          </div>
+          <div className="flex gap-2">
+            <button 
+                onClick={() => setShowAiModal(true)}
+                className="bg-indigo-500 hover:bg-indigo-400 p-2 rounded-full transition"
+            >
+                <Sparkles size={20} className="text-yellow-300" />
+            </button>
+            <button onClick={handleLogout} className="text-indigo-200 hover:text-white p-2">
+                <LogOut size={20} />
+            </button>
+          </div>
+        </div>
+        
+        {/* Quick Stats */}
+        <div className="bg-indigo-700/50 p-4 rounded-xl flex justify-between items-center backdrop-blur-sm">
+          <div>
+            <p className="text-xs text-indigo-200 uppercase tracking-wider">總支出</p>
+            <p className="text-2xl font-bold">${totalExpense.toLocaleString()}</p>
+          </div>
+          <div className="text-right">
+            <p className="text-xs text-indigo-200">成員數</p>
+            <p className="text-xl font-semibold">{members.length} 人</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Content Area */}
+      <div className="p-4 max-w-2xl mx-auto">
+        
+        {/* Tab: Expenses */}
+        {activeTab === 'expenses' && (
+          <div className="space-y-4">
+            {expenses.length === 0 ? (
+              <div className="text-center py-20 text-gray-400">
+                <Receipt className="w-16 h-16 mx-auto mb-4 opacity-20" />
+                <p>還沒有記帳紀錄</p>
+                <p className="text-sm">點擊下方「+」或右上角「AI」開始記帳</p>
+              </div>
+            ) : (
+              expenses.map(expense => {
+                const payer = members.find(m => m.id === expense.paidBy);
+                // Calculate display names for split targets
+                const splitNames = expense.splitAmong
+                  ?.map(id => members.find(m => m.id === id)?.name)
+                  .filter(n => n) // Filter out undefined if member removed
+                  .join('、');
+                
+                // Check if split among everyone
+                const isAll = members.length > 0 && expense.splitAmong?.length === members.length;
+
+                return (
+                  <div key={expense.id} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex justify-between items-center">
+                    <div className="flex items-center gap-3 overflow-hidden">
+                      <div className="bg-orange-100 p-2 rounded-full shrink-0">
+                        <Wallet className="w-5 h-5 text-orange-600" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-bold text-gray-800 truncate">{expense.description}</h3>
+                        <div className="text-xs text-gray-500">
+                          <p className="mb-0.5">
+                            <span className="font-bold text-indigo-600">
+                              {payer?.name || '未知'}
+                            </span> 先付
+                          </p>
+                          <p className="truncate text-gray-400">
+                            分給：{isAll ? '所有人' : splitNames || '未知'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 ml-2 flex gap-1">
+                      <div className="flex flex-col items-end justify-center mr-2">
+                        <p className="font-bold text-gray-900">${expense.amount}</p>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                         <button 
+                            onClick={() => openEditModal(expense)}
+                            className="text-xs bg-gray-100 text-gray-600 hover:bg-gray-200 p-2 rounded-lg"
+                        >
+                            <Pencil size={14} />
+                        </button>
+                        <button 
+                            onClick={() => handleDeleteExpense(expense.id)}
+                            className="text-xs bg-red-50 text-red-400 hover:bg-red-100 hover:text-red-600 p-2 rounded-lg"
+                        >
+                            <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            <div className="h-12"></div> 
+          </div>
+        )}
+
+        {/* Tab: Settlement */}
+        {activeTab === 'settlement' && (
+          <div className="space-y-6">
+            <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 text-center">
+              <h3 className="text-lg font-bold text-gray-800 mb-2">最佳結算方案</h3>
+              <p className="text-sm text-gray-500 mb-6">系統已自動計算最少轉帳路徑</p>
+              
+              {settlementPlan.length === 0 ? (
+                <div className="py-8 text-green-600 bg-green-50 rounded-xl">
+                  <CheckCircle2 className="w-12 h-12 mx-auto mb-2" />
+                  <p className="font-bold">目前無須結算</p>
+                  <p className="text-xs">或是沒有成員資料</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {settlementPlan.map((plan, idx) => (
+                    <div key={idx} className="flex items-center justify-between bg-gray-50 p-4 rounded-xl">
+                      <div className="flex items-center gap-2">
+                        <div className="font-bold text-gray-700">{plan.from}</div>
+                        <div className="text-xs text-gray-400">支付給</div>
+                        <div className="font-bold text-indigo-600">{plan.to}</div>
+                      </div>
+                      <div className="font-bold text-green-600 text-lg">
+                        ${plan.amount}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            
+            {settlementPlan.length > 0 && (
+              <div className="bg-indigo-50 p-4 rounded-xl text-indigo-800 text-sm">
+                <p className="flex items-start gap-2">
+                  <Users className="w-4 h-4 mt-0.5 shrink-0" />
+                  當所有轉帳完成後，大家的帳目就平了！
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab: Members */}
+        {activeTab === 'members' && (
+          <div className="space-y-6">
+            <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+              <h3 className="font-bold text-gray-800 mb-4">房間成員</h3>
+              <div className="space-y-3">
+                {members.map(member => (
+                  <div key={member.id} className="flex justify-between items-center border-b border-gray-100 pb-3 last:border-0">
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-600 font-bold text-sm">
+                        {member.name.charAt(0)}
+                      </div>
+                      <span className="font-medium text-gray-700">{member.name}</span>
+                    </div>
+                    <button 
+                      onClick={() => handleDeleteMember(member.id)}
+                      className="text-gray-400 hover:text-red-500 p-2"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-6 pt-4 border-t border-gray-100">
+                <label className="block text-xs font-medium text-gray-500 mb-2">新增成員</label>
+                <form 
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    addMember(e.target.elements.newMember.value);
+                    e.target.reset();
+                  }}
+                  className="flex gap-2"
+                >
+                  <input 
+                    name="newMember"
+                    placeholder="輸入名字" 
+                    className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-indigo-500"
+                  />
+                  <button className="bg-gray-800 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-900">
+                    加入
+                  </button>
+                </form>
+              </div>
+            </div>
+            
+            <div className="text-center">
+              <button 
+                className="inline-flex items-center gap-2 text-indigo-600 text-sm bg-indigo-50 px-4 py-2 rounded-full"
+                onClick={async () => {
+                    const text = `嘿！加入我們的記帳房間：${sessionData.roomId}`;
+                    if(navigator.share) {
+                        try {
+                            await navigator.share({ title: '分帳神器', text: text });
+                        } catch(e) {
+                            // ignore abort error
+                        }
+                    } else {
+                        // Fallback copy
+                        const textArea = document.createElement("textarea");
+                        textArea.value = text;
+                        document.body.appendChild(textArea);
+                        textArea.select();
+                        document.execCommand('copy');
+                        document.body.removeChild(textArea);
+                        showToast("已複製邀請連結");
+                    }
+                }}
+              >
+                <Share2 size={14} />
+                邀請朋友加入
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Floating Action Buttons */}
+      {activeTab === 'expenses' && (
+        <div className="fixed bottom-24 right-6 flex flex-col gap-3 z-20">
+            <button
+            onClick={() => setShowAiModal(true)}
+            className="bg-white text-indigo-600 w-12 h-12 rounded-full shadow-lg flex items-center justify-center hover:bg-indigo-50 transition-all border border-indigo-100"
+            title="AI 助手"
+            >
+                <Sparkles size={24} />
+            </button>
+            <button
+            onClick={openAddModal}
+            className="bg-indigo-600 text-white w-14 h-14 rounded-full shadow-lg flex items-center justify-center hover:bg-indigo-700 hover:scale-105 transition-all"
+            title="新增消費"
+            >
+            <Plus size={28} />
+            </button>
+        </div>
+      )}
+
+      {/* Navigation Bar */}
+      <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 px-6 py-3 flex justify-between items-center z-30 pb-safe">
+        <button 
+          onClick={() => setActiveTab('expenses')}
+          className={`flex flex-col items-center gap-1 ${activeTab === 'expenses' ? 'text-indigo-600' : 'text-gray-400'}`}
+        >
+          <Receipt size={24} />
+          <span className="text-[10px] font-medium">帳目</span>
+        </button>
+        <button 
+          onClick={() => setActiveTab('settlement')}
+          className={`flex flex-col items-center gap-1 ${activeTab === 'settlement' ? 'text-indigo-600' : 'text-gray-400'}`}
+        >
+          <Calculator size={24} />
+          <span className="text-[10px] font-medium">結算</span>
+        </button>
+        <button 
+          onClick={() => setActiveTab('members')}
+          className={`flex flex-col items-center gap-1 ${activeTab === 'members' ? 'text-indigo-600' : 'text-gray-400'}`}
+        >
+          <Users size={24} />
+          <span className="text-[10px] font-medium">成員</span>
+        </button>
+      </div>
+
+      {/* Confirm Modal */}
+      <ConfirmModal 
+        isOpen={confirmState.isOpen}
+        title={confirmState.title}
+        message={confirmState.message}
+        onConfirm={confirmState.onConfirm}
+        onCancel={() => setConfirmState(prev => ({...prev, isOpen: false}))}
+      />
+
+      {/* AI Assistant Modal */}
+      {showAiModal && (
+        <AiAssistant 
+            members={members} 
+            expenses={expenses}
+            onApplyExpense={handleAiExpense}
+            onClose={() => setShowAiModal(false)}
+        />
+      )}
+
+      {/* Add Expense Modal */}
+      {showAddModal && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-6 animate-slide-up">
+            <h3 className="text-xl font-bold mb-6">{editingId ? '編輯支出' : '新增一筆支出'}</h3>
+            <form onSubmit={handleSaveExpense} className="space-y-4">
+              <div>
+                <label className="block text-xs text-gray-500 mb-1">項目名稱</label>
+                <input
+                  required
+                  value={newExpense.description}
+                  onChange={e => setNewExpense({...newExpense, description: e.target.value})}
+                  placeholder="例如：晚餐、計程車"
+                  className="w-full p-3 bg-gray-50 rounded-xl border-none focus:ring-2 focus:ring-indigo-100"
+                />
+              </div>
+              
+              <div>
+                <label className="block text-xs text-gray-500 mb-1">金額</label>
+                <input
+                  required
+                  type="number"
+                  value={newExpense.amount}
+                  onChange={e => setNewExpense({...newExpense, amount: e.target.value})}
+                  placeholder="0.00"
+                  className="w-full p-3 bg-gray-50 rounded-xl border-none focus:ring-2 focus:ring-indigo-100 font-mono text-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-gray-500 mb-1">誰先付的錢？</label>
+                <select
+                  required
+                  value={newExpense.paidBy}
+                  onChange={e => setNewExpense({...newExpense, paidBy: e.target.value})}
+                  className="w-full p-3 bg-gray-50 rounded-xl border-none focus:ring-2 focus:ring-indigo-100"
+                >
+                  <option value="">選擇付款人</option>
+                  {members.map(m => (
+                    <option key={m.id} value={m.id}>{m.name}</option>
+                  ))}
+                </select>
+                {members.length === 0 && <p className="text-xs text-red-400 mt-1">請先到「成員」分頁新增朋友</p>}
+              </div>
+
+              <div>
+                <label className="block text-xs text-gray-500 mb-2">分給誰？(預設平分給所有人)</label>
+                <div className="flex flex-wrap gap-2">
+                  {members.map(m => {
+                    const isSelected = newExpense.splitAmong.includes(m.id);
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          const current = newExpense.splitAmong;
+                          if (isSelected) {
+                            setNewExpense({...newExpense, splitAmong: current.filter(id => id !== m.id)});
+                          } else {
+                            setNewExpense({...newExpense, splitAmong: [...current, m.id]});
+                          }
+                        }}
+                        className={`px-3 py-1.5 rounded-full text-xs font-medium border transition ${
+                          isSelected 
+                            ? 'bg-indigo-600 text-white border-indigo-600' 
+                            : 'bg-white text-gray-600 border-gray-300 hover:border-indigo-300'
+                        }`}
+                      >
+                        {m.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex gap-3 mt-6">
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="flex-1 py-3 text-gray-500 font-medium hover:bg-gray-50 rounded-xl transition"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-3 bg-indigo-600 text-white font-bold rounded-xl shadow-lg shadow-indigo-200 hover:bg-indigo-700 transition"
+                >
+                  儲存
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
